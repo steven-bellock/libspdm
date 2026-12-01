@@ -417,6 +417,14 @@ static libspdm_return_t libspdm_try_send_receive_finish(
             status = LIBSPDM_STATUS_INVALID_PARAMETER;
             goto error;
         }
+        if ((libspdm_get_connection_version(spdm_context) >= SPDM_MESSAGE_VERSION_13) &&
+            spdm_context->connection_info.multi_key_conn_req && (req_slot_id_param != 0xFF)) {
+            if ((spdm_context->local_context.local_key_usage_bit_mask[req_slot_id_param] &
+                 SPDM_KEY_USAGE_BIT_MASK_KEY_EX_USE) == 0) {
+                status = LIBSPDM_STATUS_INVALID_PARAMETER;
+                goto error;
+            }
+        }
     } else {
         if (req_slot_id_param != 0) {
             status = LIBSPDM_STATUS_INVALID_PARAMETER;

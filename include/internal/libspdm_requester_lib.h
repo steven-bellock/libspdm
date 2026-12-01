@@ -370,12 +370,15 @@ libspdm_return_t libspdm_send_receive_end_session(libspdm_context_t *spdm_contex
  * This function starts with the first encapsulated request (such as GET_ENCAPSULATED_REQUEST)
  * and ends with last encapsulated response (such as RESPONSE_PAYLOAD_TYPE_ABSENT or RESPONSE_PAYLOAD_TYPE_REQ_SLOT_NUMBER).
  *
+ * If req_slot_id_param is not NULL then it receives the slot that the final
+ * ENCAPSULATED_RESPONSE_ACK designates for FINISH, which is 0 if that message has no slot.
+ *
  * @param  spdm_context                  A pointer to the SPDM context.
  * @param  session_id                    Indicate if the encapsulated request is a secured message.
  *                                     If session_id is NULL, it is a normal message.
  *                                     If session_id is NOT NULL, it is a secured message.
  * @param  mut_auth_requested             Indicate of the mut_auth_requested through KEY_EXCHANGE or CHALLENGE response.
- * @param  req_slot_id_param               req_slot_id_param from the RESPONSE_PAYLOAD_TYPE_REQ_SLOT_NUMBER.
+ * @param  req_slot_id_param               The Requester's slot for FINISH.
  *
  * @retval LIBSPDM_STATUS_SUCCESS       The SPDM Encapsulated requests are sent and the responses are received.
  * @retval LIBSPDM_STATUS_SEND_FAIL     Unable to send the request to the device.

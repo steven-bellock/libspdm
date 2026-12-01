@@ -932,6 +932,127 @@ static void req_get_encapsulated_request_err_case24(void **state)
     spdm_context->local_context.local_cert_chain_provision_size[1] = 0;
 }
 
+/**
+ * Test 25: ENCAPSULATED_RESPONSE_ACK designates no slot, so the Requester uses slot 0, and in an
+ *          SPDM 1.3 connection where the Requester has multiple asymmetric keys, the key in slot 0
+ *          cannot be used for key exchange.
+ * Expected Behavior: Returns LIBSPDM_STATUS_INVALID_MSG_FIELD.
+ **/
+static void req_get_encapsulated_request_err_case25(void **state)
+{
+    libspdm_return_t status;
+    libspdm_test_context_t *spdm_test_context;
+    libspdm_context_t *spdm_context;
+    uint8_t req_slot_id;
+    static uint8_t cert_chain[1];
+
+    spdm_test_context = *state;
+    spdm_context = spdm_test_context->spdm_context;
+    spdm_test_context->case_id = 0x17;
+
+    set_standard_state(spdm_context);
+    spdm_context->connection_info.multi_key_conn_req = true;
+    spdm_context->local_context.local_cert_chain_provision[0] = cert_chain;
+    spdm_context->local_context.local_cert_chain_provision_size[0] = sizeof(cert_chain);
+    /* {ERROR} The key in slot 0 cannot be used for key exchange. */
+    spdm_context->local_context.local_key_usage_bit_mask[0] =
+        SPDM_KEY_USAGE_BIT_MASK_CHALLENGE_USE;
+
+    req_slot_id = 0;
+    status = libspdm_encapsulated_request(spdm_context, NULL, 0, &req_slot_id);
+    assert_int_equal(status, LIBSPDM_STATUS_INVALID_MSG_FIELD);
+
+    spdm_context->connection_info.multi_key_conn_req = false;
+    spdm_context->local_context.local_cert_chain_provision[0] = NULL;
+    spdm_context->local_context.local_cert_chain_provision_size[0] = 0;
+    spdm_context->local_context.local_key_usage_bit_mask[0] = 0;
+}
+
+/**
+ * Test 26: ENCAPSULATED_RESPONSE_ACK designates no slot, so the Requester uses slot 0, but the
+ *          Requester has no certificate chain provisioned in slot 0.
+ * Expected Behavior: Returns LIBSPDM_STATUS_INVALID_MSG_FIELD.
+ **/
+static void req_get_encapsulated_request_err_case26(void **state)
+{
+    libspdm_return_t status;
+    libspdm_test_context_t *spdm_test_context;
+    libspdm_context_t *spdm_context;
+    uint8_t req_slot_id;
+
+    spdm_test_context = *state;
+    spdm_context = spdm_test_context->spdm_context;
+    spdm_test_context->case_id = 0x17;
+
+    set_standard_state(spdm_context);
+    spdm_context->local_context.local_cert_chain_provision[0] = NULL;
+    spdm_context->local_context.local_cert_chain_provision_size[0] = 0;
+
+    req_slot_id = 0;
+    status = libspdm_encapsulated_request(spdm_context, NULL, 0, &req_slot_id);
+    assert_int_equal(status, LIBSPDM_STATUS_INVALID_MSG_FIELD);
+}
+
+/**
+ * Test 27: ENCAPSULATED_RESPONSE_ACK designates no slot, and the Requester has a certificate chain
+ *          provisioned in slot 0. req_slot_id_param holds slot 2 beforehand.
+ * Expected Behavior: Returns LIBSPDM_STATUS_SUCCESS and slot 0.
+ **/
+static void req_get_encapsulated_request_err_case27(void **state)
+{
+    libspdm_return_t status;
+    libspdm_test_context_t *spdm_test_context;
+    libspdm_context_t *spdm_context;
+    uint8_t req_slot_id;
+    static uint8_t cert_chain[1];
+
+    spdm_test_context = *state;
+    spdm_context = spdm_test_context->spdm_context;
+    spdm_test_context->case_id = 0x17;
+
+    set_standard_state(spdm_context);
+    spdm_context->local_context.local_cert_chain_provision[0] = cert_chain;
+    spdm_context->local_context.local_cert_chain_provision_size[0] = sizeof(cert_chain);
+
+    req_slot_id = 2;
+    status = libspdm_encapsulated_request(spdm_context, NULL, 0, &req_slot_id);
+    assert_int_equal(status, LIBSPDM_STATUS_SUCCESS);
+    assert_int_equal(req_slot_id, 0);
+
+    spdm_context->local_context.local_cert_chain_provision[0] = NULL;
+    spdm_context->local_context.local_cert_chain_provision_size[0] = 0;
+}
+
+/**
+ * Test 28: ENCAPSULATED_RESPONSE_ACK designates slot 1 for the Requester, and the Requester has a
+ *          certificate chain provisioned in slot 1. req_slot_id_param holds slot 2 beforehand.
+ * Expected Behavior: Returns LIBSPDM_STATUS_SUCCESS and the designated slot 1.
+ **/
+static void req_get_encapsulated_request_err_case28(void **state)
+{
+    libspdm_return_t status;
+    libspdm_test_context_t *spdm_test_context;
+    libspdm_context_t *spdm_context;
+    uint8_t req_slot_id;
+    static uint8_t cert_chain[1];
+
+    spdm_test_context = *state;
+    spdm_context = spdm_test_context->spdm_context;
+    spdm_test_context->case_id = 0xF;
+
+    set_standard_state(spdm_context);
+    spdm_context->local_context.local_cert_chain_provision[1] = cert_chain;
+    spdm_context->local_context.local_cert_chain_provision_size[1] = sizeof(cert_chain);
+
+    req_slot_id = 2;
+    status = libspdm_encapsulated_request(spdm_context, NULL, 0, &req_slot_id);
+    assert_int_equal(status, LIBSPDM_STATUS_SUCCESS);
+    assert_int_equal(req_slot_id, 1);
+
+    spdm_context->local_context.local_cert_chain_provision[1] = NULL;
+    spdm_context->local_context.local_cert_chain_provision_size[1] = 0;
+}
+
 int libspdm_req_get_encapsulated_request_error_test(void)
 {
     const struct CMUnitTest test_cases[] = {
@@ -959,6 +1080,10 @@ int libspdm_req_get_encapsulated_request_error_test(void)
         cmocka_unit_test(req_get_encapsulated_request_err_case22),
         cmocka_unit_test(req_get_encapsulated_request_err_case23),
         cmocka_unit_test(req_get_encapsulated_request_err_case24),
+        cmocka_unit_test(req_get_encapsulated_request_err_case25),
+        cmocka_unit_test(req_get_encapsulated_request_err_case26),
+        cmocka_unit_test(req_get_encapsulated_request_err_case27),
+        cmocka_unit_test(req_get_encapsulated_request_err_case28),
     };
 
     libspdm_test_context_t test_context = {

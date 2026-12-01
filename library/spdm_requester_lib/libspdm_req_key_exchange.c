@@ -605,8 +605,13 @@ static libspdm_return_t libspdm_try_send_receive_key_exchange(
         *heartbeat_period = spdm_response->header.param1;
     }
 
-    *req_slot_id_param = spdm_response->req_slot_id_param & 0xf;
     mut_auth_requested = spdm_response->mut_auth_requested & 0x7;
+    /* ReqSlotIDParam is reserved unless MutAuthRequested is 0x1. */
+    if (mut_auth_requested == SPDM_KEY_EXCHANGE_RESPONSE_MUT_AUTH_REQUESTED) {
+        *req_slot_id_param = spdm_response->req_slot_id_param & 0xf;
+    } else {
+        *req_slot_id_param = 0;
+    }
 
     if (mut_auth_requested != 0) {
         const bool mut_auth_cap_both = libspdm_is_capabilities_flag_supported(

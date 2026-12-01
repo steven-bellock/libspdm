@@ -120,6 +120,38 @@ static libspdm_return_t libspdm_process_encapsulated_request(libspdm_context_t *
     }
 }
 
+/**
+ * Checks the slot that the Responder designates for the Requester's FINISH signature.
+ *
+ * @param  spdm_context  A pointer to the SPDM context.
+ * @param  spdm_version  The SPDMVersion of ENCAPSULATED_RESPONSE_ACK.
+ * @param  req_slot_id   The designated slot.
+ *
+ * @retval true   The slot can sign FINISH.
+ * @retval false  The slot cannot sign FINISH.
+ **/
+static bool libspdm_is_req_slot_id_valid(const libspdm_context_t *spdm_context,
+                                         uint8_t spdm_version, uint8_t req_slot_id)
+{
+    /* 0xFF or 0xF slot is not allowed. */
+    if (req_slot_id >= SPDM_MAX_SLOT_COUNT) {
+        return false;
+    }
+    /* The Responder shall not designate a slot that is not provisioned. */
+    if (spdm_context->local_context.local_cert_chain_provision[req_slot_id] == NULL) {
+        return false;
+    }
+    if ((spdm_version >= SPDM_MESSAGE_VERSION_13) &&
+        spdm_context->connection_info.multi_key_conn_req) {
+        if ((spdm_context->local_context.local_key_usage_bit_mask[req_slot_id] &
+             SPDM_KEY_USAGE_BIT_MASK_KEY_EX_USE) == 0) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 libspdm_return_t libspdm_encapsulated_request(libspdm_context_t *spdm_context,
                                               const uint32_t *session_id,
                                               uint8_t mut_auth_requested,
@@ -424,35 +456,31 @@ libspdm_return_t libspdm_encapsulated_request(libspdm_context_t *spdm_context,
 
         switch (spdm_encapsulated_response_ack_response->header.param2) {
         case SPDM_ENCAPSULATED_RESPONSE_ACK_RESPONSE_PAYLOAD_TYPE_ABSENT:
+            if (req_slot_id_param != NULL) {
+                /* Some Responders omit the slot when it is 0. */
+                *req_slot_id_param = 0;
+                if (!libspdm_is_req_slot_id_valid(
+                        spdm_context, spdm_encapsulated_response_ack_response->header.spdm_version,
+                        *req_slot_id_param)) {
+                    libspdm_release_receiver_buffer (spdm_context);
+                    return LIBSPDM_STATUS_INVALID_MSG_FIELD;
+                }
+            }
             libspdm_release_receiver_buffer (spdm_context);
             return LIBSPDM_STATUS_SUCCESS;
         case SPDM_ENCAPSULATED_RESPONSE_ACK_RESPONSE_PAYLOAD_TYPE_PRESENT:
             break;
         case SPDM_ENCAPSULATED_RESPONSE_ACK_RESPONSE_PAYLOAD_TYPE_REQ_SLOT_NUMBER:
             if (spdm_response_size >= ack_header_size + sizeof(uint8_t)) {
-                if ((req_slot_id_param != NULL) && (*req_slot_id_param == 0)) {
+                if (req_slot_id_param != NULL) {
                     *req_slot_id_param =
                         *((uint8_t *)spdm_encapsulated_response_ack_response + ack_header_size);
-                    /* 0xFF or 0xF slot is not allowed. */
-                    if (*req_slot_id_param >= SPDM_MAX_SLOT_COUNT) {
+                    if (!libspdm_is_req_slot_id_valid(
+                            spdm_context,
+                            spdm_encapsulated_response_ack_response->header.spdm_version,
+                            *req_slot_id_param)) {
                         libspdm_release_receiver_buffer (spdm_context);
                         return LIBSPDM_STATUS_INVALID_MSG_FIELD;
-                    }
-                    /* The Responder shall not designate a slot that is not provisioned. */
-                    if (spdm_context->local_context.local_cert_chain_provision[
-                            *req_slot_id_param] == NULL) {
-                        libspdm_release_receiver_buffer (spdm_context);
-                        return LIBSPDM_STATUS_INVALID_MSG_FIELD;
-                    }
-
-                    if ((spdm_encapsulated_response_ack_response->header.spdm_version >=
-                         SPDM_MESSAGE_VERSION_13) &&
-                        spdm_context->connection_info.multi_key_conn_req) {
-                        if ((spdm_context->local_context.local_key_usage_bit_mask[*req_slot_id_param
-                             ] & SPDM_KEY_USAGE_BIT_MASK_KEY_EX_USE) == 0) {
-                            libspdm_release_receiver_buffer (spdm_context);
-                            return LIBSPDM_STATUS_INVALID_MSG_FIELD;
-                        }
                     }
                 }
                 libspdm_release_receiver_buffer (spdm_context);
