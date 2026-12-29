@@ -2509,6 +2509,9 @@ static libspdm_return_t receive_message(
                 false, libspdm_get_managed_buffer(&m_th_curr),
                 libspdm_get_managed_buffer_size(&m_th_curr), ptr,
                 &signature_size);
+        /* Corrupt Signature before it is added to TH, so that ResponderVerifyData is correct and
+         * only the check of Signature can fail. */
+        ptr[signature_size - 1] ^= 0xFF;
         libspdm_copy_mem(&m_libspdm_local_buffer[m_libspdm_local_buffer_size],
                          sizeof(m_libspdm_local_buffer)
                          - (&m_libspdm_local_buffer[m_libspdm_local_buffer_size] -
@@ -2516,9 +2519,7 @@ static libspdm_return_t receive_message(
                          ptr, signature_size);
         m_libspdm_local_buffer_size += signature_size;
         libspdm_append_managed_buffer(&m_th_curr, ptr, signature_size);
-        ptr += signature_size-1;
-        *ptr ^= 0xFF;
-        ptr++;
+        ptr += signature_size;
         libspdm_hash_all(g_libspdm_use_hash_algo, libspdm_get_managed_buffer(&m_th_curr),
                          libspdm_get_managed_buffer_size(&m_th_curr),
                          th_curr_hash_data);

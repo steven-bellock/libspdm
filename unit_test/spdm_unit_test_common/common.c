@@ -238,3 +238,34 @@ bool libspdm_unit_test_is_message_m_empty(libspdm_context_t *spdm_context, void 
     return spdm_session_info->session_transcript.digest_context_l1l2 == NULL;
 #endif
 }
+
+bool libspdm_unit_test_verify_responder_signature(uint8_t spdm_version, uint8_t op_code,
+                                                  const uint8_t *message, size_t message_size,
+                                                  const uint8_t *signature,
+                                                  size_t signature_size)
+{
+    void *public_key;
+    size_t public_key_size;
+    void *context;
+    uint8_t endian;
+    bool result;
+
+    if (!libspdm_read_responder_public_key(g_libspdm_use_asym_algo, &public_key,
+                                           &public_key_size)) {
+        return false;
+    }
+    result = libspdm_asym_get_public_key_from_der(g_libspdm_use_asym_algo, public_key,
+                                                  public_key_size, &context);
+    free(public_key);
+    if (!result) {
+        return false;
+    }
+    endian = LIBSPDM_SPDM_10_11_VERIFY_SIGNATURE_ENDIAN_BIG_OR_LITTLE;
+    result = libspdm_asym_verify_ex((spdm_version_number_t)(spdm_version <<
+                                                            SPDM_VERSION_NUMBER_SHIFT_BIT),
+                                    op_code, g_libspdm_use_asym_algo, g_libspdm_use_hash_algo,
+                                    context, message, message_size, signature, signature_size,
+                                    &endian);
+    libspdm_asym_free(g_libspdm_use_asym_algo, context);
+    return result;
+}

@@ -242,6 +242,13 @@ void libspdm_unit_test_append_message_m(libspdm_context_t *spdm_context, void *s
  * NULL, is empty. */
 bool libspdm_unit_test_is_message_m_empty(libspdm_context_t *spdm_context, void *session_info);
 
+/* Return true if the signature was made over the message with the Responder's private key. op_code
+ * is the code of the message that carries the signature. */
+bool libspdm_unit_test_verify_responder_signature(uint8_t spdm_version, uint8_t op_code,
+                                                  const uint8_t *message, size_t message_size,
+                                                  const uint8_t *signature,
+                                                  size_t signature_size);
+
 void generate_dmtf_event_group(void *buffer, uint8_t *total_bytes, uint32_t attributes,
                                bool inc_event_lost, bool inc_meas_changed,
                                bool inc_meas_pre_update, bool inc_cert_changed);

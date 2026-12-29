@@ -128,6 +128,12 @@ static int rsp_key_exchange_rsp_setup(void **state)
     spdm_context->response_state = LIBSPDM_RESPONSE_STATE_NORMAL;
     /* A test that negotiates Heartbeat leaves the HeartbeatPeriod set. */
     spdm_context->local_context.heartbeat_period = 0;
+    /* A test that negotiates HANDSHAKE_IN_THE_CLEAR_CAP leaves it set, which removes
+     * ResponderVerifyData from KEY_EXCHANGE_RSP. */
+    spdm_context->connection_info.capability.flags &=
+        ~SPDM_GET_CAPABILITIES_REQUEST_FLAGS_HANDSHAKE_IN_THE_CLEAR_CAP;
+    spdm_context->local_context.capability.flags &=
+        ~SPDM_GET_CAPABILITIES_RESPONSE_FLAGS_HANDSHAKE_IN_THE_CLEAR_CAP;
 
     g_key_exchange_start_mut_auth = 0;
     g_key_exchange_req_slot_id = 0;
@@ -135,6 +141,113 @@ static int rsp_key_exchange_rsp_setup(void **state)
     g_generate_key_exchange_opaque_data = false;
 
     return 0;
+}
+
+/* Check Signature and ResponderVerifyData of KEY_EXCHANGE_RSP. TH and the keys are calculated here
+ * from the messages, so that a mistake in how the Responder calculates them is noticed as well.
+ * dhe_context holds the key pair that belongs to ExchangeData of the request. */
+static void check_key_exchange_rsp(libspdm_context_t *spdm_context,
+                                   const libspdm_key_exchange_request_mine_t *spdm_request,
+                                   void *dhe_context, const uint8_t *response,
+                                   size_t response_size)
+{
+    const uint8_t salt_0[LIBSPDM_MAX_HASH_SIZE] = {0};
+    libspdm_th_managed_buffer_t th;
+    uint8_t hash_data[LIBSPDM_MAX_HASH_SIZE];
+    uint8_t dhe_secret[LIBSPDM_MAX_DHE_SS_SIZE];
+    uint8_t handshake_secret[LIBSPDM_MAX_HASH_SIZE];
+    uint8_t response_handshake_secret[LIBSPDM_MAX_HASH_SIZE];
+    uint8_t response_finished_key[LIBSPDM_MAX_HASH_SIZE];
+    uint8_t verify_data[LIBSPDM_MAX_HASH_SIZE];
+    uint8_t bin_str[128];
+    size_t bin_str_size;
+    size_t dhe_secret_size;
+    size_t dhe_key_size;
+    size_t hash_size;
+    size_t hmac_size;
+    size_t signature_size;
+    size_t request_size;
+    const uint8_t *signature;
+    uint8_t slot_id;
+
+    hash_size = libspdm_get_hash_size(g_libspdm_use_hash_algo);
+    signature_size = libspdm_get_asym_signature_size(g_libspdm_use_asym_algo);
+    dhe_key_size = libspdm_get_dhe_pub_key_size(g_libspdm_use_dhe_algo);
+    if (((spdm_context->connection_info.capability.flags &
+          SPDM_GET_CAPABILITIES_REQUEST_FLAGS_HANDSHAKE_IN_THE_CLEAR_CAP) != 0) &&
+        ((spdm_context->local_context.capability.flags &
+          SPDM_GET_CAPABILITIES_RESPONSE_FLAGS_HANDSHAKE_IN_THE_CLEAR_CAP) != 0)) {
+        hmac_size = 0;
+    } else {
+        hmac_size = hash_size;
+    }
+    assert_true(response_size > sizeof(spdm_key_exchange_response_t) + dhe_key_size +
+                signature_size + hmac_size);
+    signature = response + response_size - hmac_size - signature_size;
+
+    /* The buffer of the request is larger than the request. */
+    request_size = sizeof(spdm_key_exchange_request_t) + dhe_key_size;
+    request_size += sizeof(uint16_t) +
+                    libspdm_read_uint16((const uint8_t *)spdm_request + request_size);
+
+    /* TH is VCA, the hash of the certificate chain or of the public key, KEY_EXCHANGE and
+     * KEY_EXCHANGE_RSP, up to the field that is calculated over it. */
+    slot_id = spdm_request->header.param2;
+    if (slot_id == 0xFF) {
+        assert_true(libspdm_hash_all(g_libspdm_use_hash_algo,
+                                     spdm_context->local_context.local_public_key_provision,
+                                     spdm_context->local_context.local_public_key_provision_size,
+                                     hash_data));
+    } else {
+        assert_true(libspdm_hash_all(
+                        g_libspdm_use_hash_algo,
+                        spdm_context->local_context.local_cert_chain_provision[slot_id],
+                        spdm_context->local_context.local_cert_chain_provision_size[slot_id],
+                        hash_data));
+    }
+    libspdm_init_managed_buffer(&th, sizeof(th.buffer));
+    libspdm_append_managed_buffer(
+        &th, libspdm_get_managed_buffer(&spdm_context->transcript.message_a),
+        libspdm_get_managed_buffer_size(&spdm_context->transcript.message_a));
+    libspdm_append_managed_buffer(&th, hash_data, hash_size);
+    libspdm_append_managed_buffer(&th, spdm_request, request_size);
+    libspdm_append_managed_buffer(&th, response, (size_t)(signature - response));
+    assert_true(libspdm_unit_test_verify_responder_signature(
+                    spdm_request->header.spdm_version, SPDM_KEY_EXCHANGE_RSP,
+                    libspdm_get_managed_buffer(&th), libspdm_get_managed_buffer_size(&th),
+                    signature, signature_size));
+
+    if (hmac_size == 0) {
+        return;
+    }
+
+    libspdm_append_managed_buffer(&th, signature, signature_size);
+    assert_true(libspdm_hash_all(g_libspdm_use_hash_algo, libspdm_get_managed_buffer(&th),
+                                 libspdm_get_managed_buffer_size(&th), hash_data));
+
+    dhe_secret_size = sizeof(dhe_secret);
+    assert_true(libspdm_dhe_compute_key(g_libspdm_use_dhe_algo, dhe_context,
+                                        response + sizeof(spdm_key_exchange_response_t),
+                                        dhe_key_size, dhe_secret, &dhe_secret_size));
+    libspdm_hmac_all(g_libspdm_use_hash_algo, dhe_secret, dhe_secret_size, salt_0, hash_size,
+                     handshake_secret);
+
+    bin_str_size = sizeof(bin_str);
+    libspdm_bin_concat(spdm_context->connection_info.version, SPDM_BIN_STR_2_LABEL,
+                       sizeof(SPDM_BIN_STR_2_LABEL) - 1, hash_data, (uint16_t)hash_size,
+                       hash_size, bin_str, &bin_str_size);
+    libspdm_hkdf_expand(g_libspdm_use_hash_algo, handshake_secret, hash_size, bin_str,
+                        bin_str_size, response_handshake_secret, hash_size);
+    bin_str_size = sizeof(bin_str);
+    libspdm_bin_concat(spdm_context->connection_info.version, SPDM_BIN_STR_7_LABEL,
+                       sizeof(SPDM_BIN_STR_7_LABEL) - 1, NULL, (uint16_t)hash_size, hash_size,
+                       bin_str, &bin_str_size);
+    libspdm_hkdf_expand(g_libspdm_use_hash_algo, response_handshake_secret, hash_size, bin_str,
+                        bin_str_size, response_finished_key, hash_size);
+
+    libspdm_hmac_all(g_libspdm_use_hash_algo, hash_data, hash_size, response_finished_key,
+                     hash_size, verify_data);
+    assert_memory_equal(signature + signature_size, verify_data, hash_size);
 }
 
 static void rsp_key_exchange_rsp_case1(void **state)
@@ -152,6 +265,7 @@ static void rsp_key_exchange_rsp_case1(void **state)
     void *dhe_context;
     size_t opaque_key_exchange_req_size;
     uint32_t session_id;
+    uint8_t vca[32];
 
     spdm_test_context = *state;
     spdm_context = spdm_test_context->spdm_context;
@@ -182,7 +296,10 @@ static void rsp_key_exchange_rsp_case1(void **state)
     spdm_context->local_context.local_cert_chain_provision[0] = data1;
     spdm_context->local_context.local_cert_chain_provision_size[0] = data_size1;
 
+    /* VCA is part of TH. */
     libspdm_reset_message_a(spdm_context);
+    libspdm_set_mem(vca, sizeof(vca), 0xA5);
+    libspdm_append_message_a(spdm_context, vca, sizeof(vca));
 
     spdm_context->local_context.secured_message_version.secured_message_version_count = 1;
 
@@ -195,7 +312,6 @@ static void rsp_key_exchange_rsp_case1(void **state)
                                   false);
     libspdm_dhe_generate_key(g_libspdm_use_dhe_algo, dhe_context, ptr, &dhe_key_size);
     ptr += dhe_key_size;
-    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     opaque_key_exchange_req_size =
         libspdm_get_opaque_data_supported_version_data_size(spdm_context);
     libspdm_write_uint16(ptr, (uint16_t)opaque_key_exchange_req_size);
@@ -215,6 +331,9 @@ static void rsp_key_exchange_rsp_case1(void **state)
     spdm_response = (void *)response;
     assert_int_equal(spdm_response->header.request_response_code, SPDM_KEY_EXCHANGE_RSP);
     assert_int_equal(spdm_response->rsp_session_id, 0xFFFF);
+    check_key_exchange_rsp(spdm_context, &m_libspdm_key_exchange_request1, dhe_context,
+                           response, response_size);
+    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
 
     session_id = ((uint32_t)m_libspdm_key_exchange_request1.req_session_id << 16) |
                  spdm_response->rsp_session_id;
@@ -678,7 +797,6 @@ static void rsp_key_exchange_rsp_case7(void **state)
                                   false);
     libspdm_dhe_generate_key(g_libspdm_use_dhe_algo, dhe_context, ptr, &dhe_key_size);
     ptr += dhe_key_size;
-    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     opaque_key_exchange_req_size =
         libspdm_get_opaque_data_supported_version_data_size(spdm_context);
     libspdm_write_uint16(ptr, (uint16_t)opaque_key_exchange_req_size);
@@ -705,6 +823,9 @@ static void rsp_key_exchange_rsp_case7(void **state)
     assert_int_equal(spdm_context->transcript.message_mut_c.buffer_size, 0);
 #endif
 
+    check_key_exchange_rsp(spdm_context, &m_libspdm_key_exchange_request1, dhe_context,
+                           response, response_size);
+    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     free(data1);
 }
 
@@ -776,7 +897,6 @@ static void rsp_key_exchange_rsp_case8(void **state)
                                   false);
     libspdm_dhe_generate_key(g_libspdm_use_dhe_algo, dhe_context, ptr, &dhe_key_size);
     ptr += dhe_key_size;
-    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     opaque_key_exchange_req_size =
         libspdm_get_opaque_data_supported_version_data_size(spdm_context);
     libspdm_write_uint16(ptr, (uint16_t)opaque_key_exchange_req_size);
@@ -816,6 +936,9 @@ static void rsp_key_exchange_rsp_case8(void **state)
     assert_memory_equal((uint8_t *)response + sizeof(spdm_key_exchange_response_t) + dhe_key_size,
                         measurement_hash, measurement_summary_hash_size);
 #endif /* LIBSPDM_ENABLE_CAPABILITY_MEAS_CAP */
+    check_key_exchange_rsp(spdm_context, &m_libspdm_key_exchange_request3, dhe_context,
+                           response, response_size);
+    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     free(data1);
 }
 
@@ -888,7 +1011,6 @@ static void rsp_key_exchange_rsp_case9(void **state)
                                   false);
     libspdm_dhe_generate_key(g_libspdm_use_dhe_algo, dhe_context, ptr, &dhe_key_size);
     ptr += dhe_key_size;
-    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     opaque_key_exchange_req_size =
         libspdm_get_opaque_data_supported_version_data_size(spdm_context);
     libspdm_write_uint16(ptr, (uint16_t)opaque_key_exchange_req_size);
@@ -932,6 +1054,9 @@ static void rsp_key_exchange_rsp_case9(void **state)
                  spdm_response->rsp_session_id;
     libspdm_free_session_id(spdm_context, session_id);
 
+    check_key_exchange_rsp(spdm_context, &m_libspdm_key_exchange_request4, dhe_context,
+                           response, response_size);
+    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     free(data1);
 }
 
@@ -1174,7 +1299,6 @@ static void rsp_key_exchange_rsp_case14(void **state)
                                   false);
     libspdm_dhe_generate_key(g_libspdm_use_dhe_algo, dhe_context, ptr, &dhe_key_size);
     ptr += dhe_key_size;
-    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     opaque_key_exchange_req_size =
         libspdm_get_opaque_data_supported_version_data_size(spdm_context);
     libspdm_write_uint16(ptr, (uint16_t)opaque_key_exchange_req_size);
@@ -1194,6 +1318,9 @@ static void rsp_key_exchange_rsp_case14(void **state)
     spdm_response = (void *)response;
     assert_int_equal(spdm_response->header.request_response_code, SPDM_KEY_EXCHANGE_RSP);
     assert_int_equal(spdm_response->rsp_session_id, 0xFFFF);
+    check_key_exchange_rsp(spdm_context, &m_libspdm_key_exchange_request7, dhe_context,
+                           response, response_size);
+    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     free(data1);
     free(data2);
 }
@@ -1265,7 +1392,6 @@ static void rsp_key_exchange_rsp_case15(void **state)
                                   false);
     libspdm_dhe_generate_key(g_libspdm_use_dhe_algo, dhe_context, ptr, &dhe_key_size);
     ptr += dhe_key_size;
-    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     opaque_key_exchange_req_size =
         libspdm_get_opaque_data_supported_version_data_size(spdm_context);
     libspdm_write_uint16(ptr, (uint16_t)opaque_key_exchange_req_size);
@@ -1299,6 +1425,9 @@ static void rsp_key_exchange_rsp_case15(void **state)
                          spdm_context->connection_info.algorithm.base_asym_algo)
                      );
 
+    check_key_exchange_rsp(spdm_context, &m_libspdm_key_exchange_request1, dhe_context,
+                           response, response_size);
+    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     free(data1);
 }
 
@@ -1364,7 +1493,6 @@ static void rsp_key_exchange_rsp_case16(void **state)
                                   false);
     libspdm_dhe_generate_key(g_libspdm_use_dhe_algo, dhe_context, ptr, &dhe_key_size);
     ptr += dhe_key_size;
-    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     opaque_key_exchange_req_size =
         libspdm_get_opaque_data_supported_version_data_size(spdm_context);
     libspdm_write_uint16(ptr, (uint16_t)opaque_key_exchange_req_size);
@@ -1398,6 +1526,9 @@ static void rsp_key_exchange_rsp_case16(void **state)
                         current_request_size,
                         response, response_size);
 #endif
+    check_key_exchange_rsp(spdm_context, &m_libspdm_key_exchange_request1, dhe_context,
+                           response, response_size);
+    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     free(data1);
 }
 
@@ -1464,7 +1595,6 @@ static void rsp_key_exchange_rsp_case17(void **state)
                                   false);
     libspdm_dhe_generate_key(g_libspdm_use_dhe_algo, dhe_context, ptr, &dhe_key_size);
     ptr += dhe_key_size;
-    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     opaque_key_exchange_req_size =
         libspdm_get_opaque_data_supported_version_data_size(spdm_context);
     libspdm_write_uint16(ptr, (uint16_t)opaque_key_exchange_req_size);
@@ -1488,6 +1618,9 @@ static void rsp_key_exchange_rsp_case17(void **state)
     spdm_response = (void *)response;
     assert_int_equal(spdm_response->header.request_response_code, SPDM_KEY_EXCHANGE_RSP);
     assert_int_equal(spdm_response->rsp_session_id, 0xFFFF);
+    check_key_exchange_rsp(spdm_context, &m_libspdm_key_exchange_request8, dhe_context,
+                           response, response_size);
+    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     free(data1);
 }
 
@@ -1759,7 +1892,6 @@ static void rsp_key_exchange_rsp_case20(void **state)
                                   false);
     libspdm_dhe_generate_key(g_libspdm_use_dhe_algo, dhe_context, ptr, &dhe_key_size);
     ptr += dhe_key_size;
-    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     opaque_key_exchange_req_size =
         libspdm_get_opaque_data_supported_version_data_size(spdm_context);
     libspdm_write_uint16(ptr, (uint16_t)opaque_key_exchange_req_size);
@@ -1783,6 +1915,9 @@ static void rsp_key_exchange_rsp_case20(void **state)
     spdm_response = (void *)response;
     assert_int_equal(spdm_response->header.request_response_code, SPDM_KEY_EXCHANGE_RSP);
     assert_int_equal(spdm_response->rsp_session_id, 0xFFFF);
+    check_key_exchange_rsp(spdm_context, &m_libspdm_key_exchange_request8, dhe_context,
+                           response, response_size);
+    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     free(data1);
 }
 
@@ -1953,7 +2088,6 @@ static void rsp_key_exchange_rsp_case22(void **state)
                                   false);
     libspdm_dhe_generate_key(g_libspdm_use_dhe_algo, dhe_context, ptr, &dhe_key_size);
     ptr += dhe_key_size;
-    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     opaque_key_exchange_req_size =
         libspdm_get_opaque_data_supported_version_data_size(spdm_context);
     libspdm_write_uint16(ptr, (uint16_t)opaque_key_exchange_req_size);
@@ -1979,6 +2113,9 @@ static void rsp_key_exchange_rsp_case22(void **state)
     assert_int_equal(spdm_response->header.request_response_code, SPDM_KEY_EXCHANGE_RSP);
     assert_int_equal(spdm_response->rsp_session_id, 0xFFFF);
     assert_true(g_event_all_subscribe && !g_event_all_unsubscribe);
+    check_key_exchange_rsp(spdm_context, &m_libspdm_key_exchange_request10, dhe_context,
+                           response, response_size);
+    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     free(data1);
 #endif /* LIBSPDM_ENABLE_CAPABILITY_EVENT_CAP */
 }
@@ -2226,7 +2363,6 @@ static void rsp_key_exchange_rsp_case25(void **state)
                                   false);
     libspdm_dhe_generate_key(g_libspdm_use_dhe_algo, dhe_context, ptr, &dhe_key_size);
     ptr += dhe_key_size;
-    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     opaque_key_exchange_req_size =
         libspdm_get_opaque_data_supported_version_data_size(spdm_context);
     *(uint16_t *)ptr = (uint16_t)opaque_key_exchange_req_size;
@@ -2256,6 +2392,9 @@ static void rsp_key_exchange_rsp_case25(void **state)
     assert_int_equal(opaque_length,
                      libspdm_get_opaque_data_version_selection_data_size(spdm_context));
 
+    check_key_exchange_rsp(spdm_context, &m_libspdm_key_exchange_request8, dhe_context,
+                           response, response_size);
+    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     free(data1);
 }
 
@@ -2336,7 +2475,6 @@ static void rsp_key_exchange_rsp_case26(void **state)
                                   false);
     libspdm_dhe_generate_key(g_libspdm_use_dhe_algo, dhe_context, ptr, &dhe_key_size);
     ptr += dhe_key_size;
-    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     opaque_key_exchange_req_size =
         libspdm_get_opaque_data_supported_version_data_size(spdm_context);
     libspdm_write_uint16(ptr, (uint16_t)opaque_key_exchange_req_size);
@@ -2363,6 +2501,9 @@ static void rsp_key_exchange_rsp_case26(void **state)
     assert_non_null(session_info);
     assert_int_equal(session_info->peer_used_cert_chain_slot_id, 1);
 
+    check_key_exchange_rsp(spdm_context, &m_libspdm_key_exchange_request1, dhe_context,
+                           response, response_size);
+    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     free(data1);
 }
 
@@ -2804,7 +2945,6 @@ static void rsp_key_exchange_rsp_case30(void **state)
                                   false);
     libspdm_dhe_generate_key(g_libspdm_use_dhe_algo, dhe_context, ptr, &dhe_key_size);
     ptr += dhe_key_size;
-    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     opaque_key_exchange_req_size =
         libspdm_get_opaque_data_supported_version_data_size(spdm_context);
     libspdm_write_uint16(ptr, (uint16_t)opaque_key_exchange_req_size);
@@ -2831,6 +2971,9 @@ static void rsp_key_exchange_rsp_case30(void **state)
     assert_int_equal(session_info->encap_context.request_id, 0);
     assert_false(session_info->encap_context.has_last_encap_request);
 
+    check_key_exchange_rsp(spdm_context, &m_libspdm_key_exchange_request1, dhe_context,
+                           response, response_size);
+    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     free(data1);
 }
 
@@ -2911,7 +3054,6 @@ static void rsp_key_exchange_rsp_case31(void **state)
                                   false);
     libspdm_dhe_generate_key(g_libspdm_use_dhe_algo, dhe_context, ptr, &dhe_key_size);
     ptr += dhe_key_size;
-    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     opaque_key_exchange_req_size =
         libspdm_get_opaque_data_supported_version_data_size(spdm_context);
     libspdm_write_uint16(ptr, (uint16_t)opaque_key_exchange_req_size);
@@ -2940,6 +3082,9 @@ static void rsp_key_exchange_rsp_case31(void **state)
     assert_int_equal(session_info->encap_context.last_encap_request_header.request_response_code,
                      SPDM_GET_DIGESTS);
 
+    check_key_exchange_rsp(spdm_context, &m_libspdm_key_exchange_request1, dhe_context,
+                           response, response_size);
+    libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     free(data1);
 }
 #endif /* LIBSPDM_ENABLE_CAPABILITY_ENCAP_CAP */
@@ -3037,7 +3182,6 @@ static void rsp_key_exchange_rsp_case32(void **state)
                                       g_libspdm_use_dhe_algo, false);
         libspdm_dhe_generate_key(g_libspdm_use_dhe_algo, dhe_context, ptr, &dhe_key_size);
         ptr += dhe_key_size;
-        libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
         opaque_key_exchange_req_size =
             libspdm_get_opaque_data_supported_version_data_size(spdm_context);
         libspdm_write_uint16(ptr, (uint16_t)opaque_key_exchange_req_size);
@@ -3059,6 +3203,9 @@ static void rsp_key_exchange_rsp_case32(void **state)
                                                                spdm_context->latest_session_id);
         assert_non_null(session_info);
         assert_int_equal(session_info->mut_auth_requested, 0);
+        check_key_exchange_rsp(spdm_context, &m_libspdm_key_exchange_request1, dhe_context,
+                               response, response_size);
+        libspdm_dhe_free(g_libspdm_use_dhe_algo, dhe_context);
     }
 
     free(data1);

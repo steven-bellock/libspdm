@@ -1367,38 +1367,6 @@ static void setup_challenge_auth_after_vca(libspdm_context_t *spdm_context, uint
     libspdm_append_message_a(spdm_context, m_libspdm_vca, sizeof(m_libspdm_vca));
 }
 
-/* Verifies a CHALLENGE_AUTH signature over m1 with the Responder's public key, for cases 21 and
- * 22. */
-static bool verify_challenge_auth_signature(uint8_t spdm_version, const uint8_t *m1,
-                                            size_t m1_size, const uint8_t *signature,
-                                            size_t signature_size)
-{
-    void *public_key;
-    size_t public_key_size;
-    void *context;
-    uint8_t endian;
-    bool result;
-
-    if (!libspdm_read_responder_public_key(g_libspdm_use_asym_algo, &public_key,
-                                           &public_key_size)) {
-        return false;
-    }
-    result = libspdm_asym_get_public_key_from_der(g_libspdm_use_asym_algo, public_key,
-                                                  public_key_size, &context);
-    free(public_key);
-    if (!result) {
-        return false;
-    }
-    endian = LIBSPDM_SPDM_10_11_VERIFY_SIGNATURE_ENDIAN_BIG_OR_LITTLE;
-    result = libspdm_asym_verify_ex((spdm_version_number_t)(spdm_version <<
-                                                            SPDM_VERSION_NUMBER_SHIFT_BIT),
-                                    SPDM_CHALLENGE_AUTH, g_libspdm_use_asym_algo,
-                                    g_libspdm_use_hash_algo, context, m1, m1_size, signature,
-                                    signature_size, &endian);
-    libspdm_asym_free(g_libspdm_use_asym_algo, context);
-    return result;
-}
-
 /**
  * Test 21: with SPDM 1.1, a CHALLENGE completes after VCA, which sets M1/M2 to null, and the
  * Requester then sends a second CHALLENGE. VCA is part of M1/M2 only if it was sent after M1/M2
@@ -1449,9 +1417,9 @@ static void rsp_challenge_auth_case21(void **state)
     libspdm_copy_mem(m1 + m1_size, sizeof(m1) - m1_size, response,
                      response_size - signature_size);
     m1_size += response_size - signature_size;
-    assert_true(verify_challenge_auth_signature(SPDM_MESSAGE_VERSION_11, m1, m1_size,
-                                                response + response_size - signature_size,
-                                                signature_size));
+    assert_true(libspdm_unit_test_verify_responder_signature(
+                    SPDM_MESSAGE_VERSION_11, SPDM_CHALLENGE_AUTH, m1, m1_size,
+                    response + response_size - signature_size, signature_size));
     free(data1);
 }
 
@@ -1506,9 +1474,9 @@ static void rsp_challenge_auth_case22(void **state)
     libspdm_copy_mem(m1 + m1_size, sizeof(m1) - m1_size, response,
                      response_size - signature_size);
     m1_size += response_size - signature_size;
-    assert_true(verify_challenge_auth_signature(SPDM_MESSAGE_VERSION_12, m1, m1_size,
-                                                response + response_size - signature_size,
-                                                signature_size));
+    assert_true(libspdm_unit_test_verify_responder_signature(
+                    SPDM_MESSAGE_VERSION_12, SPDM_CHALLENGE_AUTH, m1, m1_size,
+                    response + response_size - signature_size, signature_size));
     free(data1);
 }
 

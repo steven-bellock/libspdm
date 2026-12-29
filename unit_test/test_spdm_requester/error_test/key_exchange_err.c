@@ -2360,7 +2360,8 @@ static libspdm_return_t receive_message(
     }
         return LIBSPDM_STATUS_SUCCESS;
 
-    case 0x12: {
+    case 0x12:
+    case 0x13: {
         spdm_key_exchange_response_t *spdm_response;
         size_t dhe_key_size;
         uint32_t hash_size;
@@ -2476,6 +2477,11 @@ static libspdm_return_t receive_message(
                 false, libspdm_get_managed_buffer(&m_th_curr),
                 libspdm_get_managed_buffer_size(&m_th_curr), ptr,
                 &signature_size);
+        if (spdm_test_context->case_id == 0x12) {
+            /* Corrupt Signature before it is added to TH, so that ResponderVerifyData is correct
+             * and only the check of Signature can fail. */
+            ptr[signature_size - 1] ^= 0xFF;
+        }
         libspdm_copy_mem(&m_libspdm_local_buffer[m_libspdm_local_buffer_size],
                          sizeof(m_libspdm_local_buffer)
                          - (&m_libspdm_local_buffer[m_libspdm_local_buffer_size] -
@@ -2483,9 +2489,7 @@ static libspdm_return_t receive_message(
                          ptr, signature_size);
         m_libspdm_local_buffer_size += signature_size;
         libspdm_append_managed_buffer(&m_th_curr, ptr, signature_size);
-        ptr += signature_size-1;
-        *ptr ^= 0xFF;
-        ptr++;
+        ptr += signature_size;
         libspdm_hash_all(g_libspdm_use_hash_algo, libspdm_get_managed_buffer(&m_th_curr),
                          libspdm_get_managed_buffer_size(&m_th_curr),
                          th_curr_hash_data);
@@ -2516,16 +2520,15 @@ static libspdm_return_t receive_message(
                          libspdm_get_managed_buffer_size(&m_th_curr), hash_data);
         libspdm_hmac_all(g_libspdm_use_hash_algo, hash_data, hash_size,
                          response_finished_key, hash_size, ptr);
+        if (spdm_test_context->case_id == 0x13) {
+            ptr[hmac_size - 1] ^= 0xFF;
+        }
         ptr += hmac_size;
 
         libspdm_transport_test_encode_message(spdm_context, NULL, false,
                                               false, spdm_response_size,
                                               spdm_response, response_size,
                                               response);
-    }
-        return LIBSPDM_STATUS_SUCCESS;
-
-    case 0x13: {
     }
         return LIBSPDM_STATUS_SUCCESS;
 
@@ -5436,7 +5439,9 @@ static void req_key_exchange_err_case17(void **state)
     free(data);
 }
 
-static void req_key_exchange_err_case18(void **state)
+/* Send KEY_EXCHANGE and check that the Requester rejects KEY_EXCHANGE_RSP. case_id selects the
+ * field that is wrong. */
+static void req_key_exchange_err_reject_response(void **state, uint32_t case_id)
 {
     libspdm_return_t status;
     libspdm_test_context_t *spdm_test_context;
@@ -5457,15 +5462,19 @@ static void req_key_exchange_err_case18(void **state)
         libspdm_free_session_id(spdm_context,0xFFFFFFFF);
     }
 
-    spdm_test_context->case_id = 0x12;
+    spdm_test_context->case_id = case_id;
     spdm_context->connection_info.version = SPDM_MESSAGE_VERSION_11 <<
                                             SPDM_VERSION_NUMBER_SHIFT_BIT;
     spdm_context->connection_info.connection_state = LIBSPDM_CONNECTION_STATE_NEGOTIATED;
     spdm_context->connection_info.capability.flags |=
-        SPDM_GET_CAPABILITIES_RESPONSE_FLAGS_KEY_EX_CAP;
-    spdm_context->connection_info.capability.flags |=
-        SPDM_GET_CAPABILITIES_RESPONSE_FLAGS_MEAS_CAP_SIG;
-    spdm_context->local_context.capability.flags |= SPDM_GET_CAPABILITIES_REQUEST_FLAGS_KEY_EX_CAP;
+        SPDM_GET_CAPABILITIES_RESPONSE_FLAGS_KEY_EX_CAP |
+        SPDM_GET_CAPABILITIES_RESPONSE_FLAGS_MAC_CAP;
+    spdm_context->local_context.capability.flags |=
+        SPDM_GET_CAPABILITIES_REQUEST_FLAGS_KEY_EX_CAP |
+        SPDM_GET_CAPABILITIES_REQUEST_FLAGS_MAC_CAP;
+    spdm_context->local_context.secured_message_version.secured_message_version_count = 1;
+    spdm_context->local_context.secured_message_version.secured_message_version[0] =
+        SECURED_SPDM_VERSION_11 << SPDM_VERSION_NUMBER_SHIFT_BIT;
 
     if (!libspdm_read_responder_public_certificate_chain(g_libspdm_use_hash_algo,
                                                          g_libspdm_use_asym_algo, &data,
@@ -5508,15 +5517,26 @@ static void req_key_exchange_err_case18(void **state)
         &session_id, &heartbeat_period, &slot_id_param,
         measurement_hash);
     assert_int_equal(status, LIBSPDM_STATUS_VERIF_FAIL);
+    assert_int_equal(spdm_context->session_info[0].session_id, INVALID_SESSION_ID);
     free(data);
 }
 
 /**
- * Test 19:
- * Expected Behavior:
+ * Test 18: Signature of KEY_EXCHANGE_RSP is wrong, and ResponderVerifyData is correct.
+ * Expected behavior: the Requester returns LIBSPDM_STATUS_VERIF_FAIL and frees the session.
+ **/
+static void req_key_exchange_err_case18(void **state)
+{
+    req_key_exchange_err_reject_response(state, 0x12);
+}
+
+/**
+ * Test 19: Signature of KEY_EXCHANGE_RSP is correct, and ResponderVerifyData is wrong.
+ * Expected behavior: the Requester returns LIBSPDM_STATUS_VERIF_FAIL and frees the session.
  **/
 static void req_key_exchange_err_case19(void **state)
 {
+    req_key_exchange_err_reject_response(state, 0x13);
 }
 
 static void req_key_exchange_err_case20(void **state)
@@ -6071,6 +6091,7 @@ int libspdm_req_key_exchange_error_test(void)
         cmocka_unit_test(req_key_exchange_err_case17),
         /* Wrong signature*/
         cmocka_unit_test(req_key_exchange_err_case18),
+        /* Wrong ResponderVerifyData*/
         cmocka_unit_test(req_key_exchange_err_case19),
         /* Heartbeat not supported, heartbeat period different from 0 sent*/
         cmocka_unit_test(req_key_exchange_err_case20),
